@@ -11,6 +11,7 @@ panel_settings.json
 backup_history.json
 crawler_state.json
 crawler_state.json.tmp
+processed_ids_backup_*.json
 /reports
 
 # Variáveis de ambiente sensíveis (NUNCA versionar)

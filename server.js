@@ -2736,6 +2736,43 @@ app.post('/crawler/stop', async (_req, res) => {
   }
 });
 
+// Zera as SteamIDs já processadas (com backup) e a fila do crawler. Os relatórios salvos continuam.
+app.post('/history/processed/clear', authMiddleware, async (_req, res) => {
+  try {
+    const { running, workers } = crawler.getProgress();
+    if (running) {
+      return res.status(409).json({ error: 'Pare o crawler antes de limpar o histórico.' });
+    }
+    if (workers.explorer || workers.evaluator) {
+      return res.status(409).json({ error: 'O crawler ainda está terminando o último lote. Tente de novo em alguns segundos.' });
+    }
+    if (findLatestActiveJob(null)) {
+      return res.status(409).json({ error: 'Há uma análise em andamento. Finalize-a antes de limpar o histórico.' });
+    }
+
+    await flushProcessedSteamIds();
+    await crawler.reset();
+
+    let removed = 0;
+    let backupFile = null;
+    await queueHistoryMutation(async (history) => {
+      const ids = history.processedSteamIds || [];
+      if (!ids.length) return null;
+      // Se o backup falhar, a exceção cancela a limpeza.
+      const name = `processed_ids_backup_${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+      await fs.writeFile(path.join(DATA_DIR, name), JSON.stringify({ processedSteamIds: ids }), 'utf-8');
+      removed = ids.length;
+      backupFile = name;
+      return { ...history, processedSteamIds: [] };
+    });
+    console.log(`Histórico de SteamIDs limpo: ${removed} removidas. Backup: ${backupFile || 'nenhum'}.`);
+    res.json({ removed, backupFile });
+  } catch (error) {
+    console.error('Falha ao limpar o histórico de SteamIDs:', error);
+    res.status(500).json({ error: 'Falha ao limpar o histórico de IDs.' });
+  }
+});
+
 app.post('/crawler/reset', async (_req, res) => {
   try {
     const progress = await crawler.reset();
@@ -2993,6 +3030,7 @@ function renderCrawlerPage() {
         <button id="btnStart" class="btn-primary">Iniciar</button>
         <button id="btnStop" class="btn-stop" disabled>Parar</button>
         <button id="btnReset" class="btn-reset">Resetar</button>
+        <button id="btnClearHistory" class="btn-reset">Limpar histórico de IDs</button>
       </div>
       <p class="muted" style="margin: 12px 0 0;">
         Filtros aplicados automaticamente: só contas <b>offline</b>, <b>públicas</b>, <b>sem VAC/Game ban</b>,
@@ -3206,6 +3244,25 @@ document.getElementById('btnReset').addEventListener('click', async () => {
   document.getElementById('log').innerHTML = '';
   document.getElementById('approvedBody').innerHTML = '';
   loadSavedReports();
+});
+
+document.getElementById('btnClearHistory').addEventListener('click', async () => {
+  if (!confirm('Limpar TODO o histórico de IDs já processadas e resetar a fila do crawler? Essas contas poderão aparecer de novo. Um backup é salvo e os relatórios continuam.')) return;
+  const clear = (password) => fetch('/history/processed/clear', { method: 'POST', headers: password ? { 'X-Panel-Password': password } : {} });
+  try {
+    let r = await clear();
+    if (r.status === 401) {
+      const password = prompt('Senha do painel:');
+      if (!password) return;
+      r = await clear(password);
+    }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { alert(j.error || 'Falha ao limpar o histórico.'); return; }
+    alert(fmtInt(j.removed) + ' IDs removidas do histórico.' + (j.backupFile ? ' Backup: ' + j.backupFile : ''));
+    location.reload();
+  } catch (e) {
+    alert('Falha de conexão ao limpar o histórico.');
+  }
 });
 
 init();
